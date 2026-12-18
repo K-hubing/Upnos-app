@@ -67,6 +67,10 @@ textarea.notes{min-height:65vh;resize:vertical;line-height:1.6}
 .yt{aspect-ratio:16/9;width:100%;border:1px solid var(--line);border-radius:var(--r);background:#000}
 .login{max-width:340px;margin:12vh auto;padding:1rem;display:flex;flex-direction:column;gap:.7rem}
 .err{color:var(--red);min-height:1.4em}
+input[type=search]{-webkit-appearance:none}
+.card.sel{outline:3px solid var(--ac)}
+.tag{position:absolute;top:4px;left:4px;background:#000a;border-radius:99px;padding:0 .5rem;font-size:.75rem}
+.folder .th{font-size:2.6rem}
 @media(prefers-reduced-motion:reduce){nav{transition:none}}
 </style>
 </head>
@@ -98,9 +102,9 @@ async function makeThumb(f,kind){try{
     v.currentTime=Math.min(1,(v.duration||0)/2);await new Promise(ok=>{v.onseeked=ok;setTimeout(ok,2000)});
     const t=shrink(v,v.videoWidth,v.videoHeight);URL.revokeObjectURL(v.src);return t}
 }catch{}return null}
-async function upload(f,kind){
+async function upload(f,kind,folder){
   const chunks=Math.max(1,Math.ceil(f.size/CH));
-  const {id}=await api('files',{method:'POST',json:{name:f.name,kind,type:f.type||guessType(f.name),size:f.size,chunks,thumb:await makeThumb(f,kind)}});
+  const {id}=await api('files',{method:'POST',json:{name:f.name,kind,folder:folder||'',type:f.type||guessType(f.name),size:f.size,chunks,thumb:await makeThumb(f,kind)}});
   for(let i=0;i<chunks;i++)await api(`chunk?id=${id}&n=${i}`,{method:'PUT',body:f.slice(i*CH,(i+1)*CH)});
   await api('fileready',{method:'POST',json:{id}});
 }
@@ -110,11 +114,11 @@ async function blobUrl(m){
   const u=URL.createObjectURL(new Blob(parts,{type:m.type}));cache.set(m.id,u);return u;
 }
 const duration=f=>new Promise(ok=>{const a=new Audio(URL.createObjectURL(f));a.onloadedmetadata=()=>ok(a.duration);a.onerror=()=>ok(NaN)});
-function uploader(label,kind,accept,done,check){
+function uploader(label,kind,accept,done,check,folderFn){
   const st=h('span',{class:'dim'}),inp=h('input',{type:'file',accept,multiple:true,hidden:true,onchange:async()=>{
     const fs=[...inp.files];inp.value='';
     for(const [i,f] of fs.entries()){
-      try{st.textContent=`Envoi ${i+1}/${fs.length} : ${f.name}…`;if(check)await check(f);await upload(f,kind)}
+      try{st.textContent=`Envoi ${i+1}/${fs.length} : ${f.name}…`;if(check)await check(f);await upload(f,kind,folderFn&&folderFn())}
       catch(e){alert(f.name+' : '+e.message)}
     }
     st.textContent='';done();
@@ -156,13 +160,55 @@ async function reader(m){
 
 /* ---------- pages ---------- */
 const GM=()=>me.r==='gm';
+function modal(title,opts,multi){
+  return new Promise(res=>{
+    const sel=new Set();
+    const ov=h('div',{class:'ov doc',style:'background:#000c;align-items:center;justify-content:center'});
+    const done=v=>{ov.remove();res(v)};
+    ov.append(h('div',{class:'card',style:'padding:1rem;width:min(420px,92vw)'},h('h3',{},title),
+      h('div',{class:'chips',style:'margin:.6rem 0'},opts.map(o=>{const b=h('button',{onclick:()=>{if(!multi)return done([o.key]);sel.has(o.key)?sel.delete(o.key):sel.add(o.key);b.classList.toggle('on')}},o.label);return b})),
+      h('div',{class:'row'},multi&&h('button',{class:'pri',onclick:()=>done([...sel])},'Valider'),h('button',{onclick:()=>done(null)},'Annuler'))));
+    document.body.append(ov);
+  });
+}
 async function pLibrary(main,kind,accept,title){
   const files=(await api('files')).filter(f=>f.kind===kind);
-  const g=h('div',{class:'grid'},files.map((f,i)=>h('div',{class:'card'},
-    h('div',{class:'th',style:f.thumb?`background-image:url(${f.thumb})`:'',onclick:()=>viewer(files,i)},f.thumb?'':(kind==='video'?'▶':'🖼')),
-    h('div',{class:'nm'},f.name),
-    h('button',{class:'x',onclick:async()=>{if(confirm('Supprimer '+f.name+' ?')){await api('file?id='+f.id,{method:'DELETE'});go(cur)}}},'✕'))));
-  main.append(h('h2',{},title),uploader('Ajouter',kind,accept,()=>go(cur)),files.length?g:h('p',{class:'dim'},'Rien ici pour l’instant. Ajoute des fichiers, puis touche une vignette pour l’afficher en plein écran.'));
+  const folders=(await api('folders'))[kind]||[];
+  const players=await api('players');
+  let folder='',q='',selecting=false;const sel=new Set();
+  const area=h('div'),bar=h('div',{class:'row'}),crumb=h('div',{class:'row'});
+  const visible=()=>{const s=q.trim().toLowerCase();return files.filter(f=>s?f.name.toLowerCase().includes(s):(f.folder||'')===folder)};
+  const act=async fn=>{try{await fn();go(cur)}catch(e){alert(e.message)}};
+  const share=async add=>{
+    if(!sel.size)return;if(!players.length)return alert('Crée d’abord des joueurs (menu Joueurs).');
+    const k=await modal(add?'Partager avec…':'Retirer le partage pour…',players.map(p=>({key:p.key,label:p.name})),true);
+    if(k&&k.length)act(()=>api('share',{method:'POST',json:{ids:[...sel],[add?'add':'remove']:k}}));
+  };
+  const move=async()=>{
+    if(!sel.size)return;
+    const k=await modal('Déplacer vers…',[{key:'',label:'Racine'},...folders.map(n=>({key:n,label:'📁 '+n}))],false);
+    if(k)act(()=>api('move',{method:'POST',json:{ids:[...sel],folder:k[0]}}));
+  };
+  const del=()=>{if(sel.size&&confirm('Supprimer '+sel.size+' fichier(s) ?'))act(async()=>{for(const id of sel)await api('file?id='+id,{method:'DELETE'})})};
+  const toggle=id=>{sel.has(id)?sel.delete(id):sel.add(id);draw()};
+  const draw=()=>{
+    const list=visible(),root=!q.trim()&&folder==='';
+    crumb.replaceChildren(...(folder&&!q.trim()?[h('button',{onclick:()=>{folder='';sel.clear();draw()}},'← Racine'),h('strong',{},'📁 '+folder),
+      h('button',{class:'ghost',onclick:()=>{if(confirm('Supprimer le dossier « '+folder+' » ? Les fichiers retournent à la racine.'))act(()=>api(`folders?kind=${kind}&name=${encodeURIComponent(folder)}`,{method:'DELETE'}))}},'Supprimer le dossier')]:[]));
+    bar.replaceChildren(...(selecting?[h('strong',{},sel.size+' sélectionné(s)'),h('button',{onclick:()=>share(true)},'Partager'),h('button',{onclick:()=>share(false)},'Retirer le partage'),h('button',{onclick:move},'Déplacer'),h('button',{onclick:del},'Supprimer'),
+      h('button',{class:'ghost',onclick:()=>{list.forEach(f=>sel.add(f.id));draw()}},'Tout'),h('button',{class:'ghost',onclick:()=>{selecting=false;sel.clear();draw()}},'Annuler')]:[h('button',{onclick:()=>{selecting=true;draw()}},'Sélectionner')]));
+    const fcards=root?folders.map(n=>h('div',{class:'card folder'},h('div',{class:'th',onclick:()=>{folder=n;sel.clear();draw()}},'📁'),h('div',{class:'nm'},n+' ('+files.filter(f=>f.folder===n).length+')'))):[];
+    const cards=list.map((f,i)=>h('div',{class:'card'+(sel.has(f.id)?' sel':'')},
+      h('div',{class:'th',style:f.thumb?`background-image:url(${f.thumb})`:'',onclick:()=>selecting?toggle(f.id):viewer(list,i)},f.thumb?'':(kind==='video'?'▶':'🖼')),
+      h('div',{class:'nm'},(q.trim()&&f.folder?f.folder+' / ':'')+f.name),
+      (f.shared||[]).length?h('span',{class:'tag'},'👥 '+f.shared.length):null));
+    area.replaceChildren(fcards.length+cards.length?h('div',{class:'grid'},fcards,cards):h('p',{class:'dim'},q.trim()?'Aucun résultat.':'Rien ici. Ajoute des fichiers ou crée un dossier.'));
+  };
+  main.append(h('h2',{},title),uploader('Ajouter',kind,accept,()=>go(cur),null,()=>folder),
+    h('div',{class:'row'},h('input',{type:'search',placeholder:'Rechercher un fichier…',oninput:e=>{q=e.target.value;draw()}}),
+      h('button',{onclick:async()=>{const n=prompt('Nom du dossier');if(n&&n.trim())act(()=>api('folders',{method:'POST',json:{kind,name:n.trim()}}))}},'Nouveau dossier')),
+    crumb,bar,area);
+  draw();
 }
 async function pSounds(main){
   const files=(await api('files')).filter(f=>f.kind==='sound');let playing=[];
@@ -229,11 +275,17 @@ async function pPlayers(main){
     h('div',{class:'list'},players.map(x=>h('div',{},h('span',{class:'t'},x.name),h('button',{class:'ghost',onclick:async()=>{if(confirm('Supprimer '+x.name+' ?')){await api('players?k='+x.key,{method:'DELETE'});go(cur)}}},'✕')))));
 }
 
+async function pMedia(main){
+  const files=(await api('files')).filter(f=>f.kind==='photo'||f.kind==='video');let q='';const area=h('div');
+  const draw=()=>{const s=q.trim().toLowerCase(),l=files.filter(f=>!s||f.name.toLowerCase().includes(s));
+    area.replaceChildren(l.length?h('div',{class:'grid'},l.map((f,i)=>h('div',{class:'card'},h('div',{class:'th',style:f.thumb?`background-image:url(${f.thumb})`:'',onclick:()=>viewer(l,i)},f.thumb?'':(f.kind==='video'?'▶':'🖼')),h('div',{class:'nm'},f.name)))):h('p',{class:'dim'},'Le maître du jeu ne t’a encore rien partagé.'))};
+  main.append(h('h2',{},'Médias'),h('div',{class:'row'},h('input',{type:'search',placeholder:'Rechercher…',oninput:e=>{q=e.target.value;draw()}})),area);draw();
+}
 /* ---------- coque ---------- */
-const MENU={gm:[['photos','Photothèque'],['videos','Vidéothèque'],['sons','Soundboard'],['playlist','Playlist'],['notes','Notes'],['msgs','Messagerie'],['docs','Documents'],['scenario','Scénario'],['des','Dés'],['joueurs','Joueurs']],player:[['notes','Notes'],['msgs','Messagerie'],['docs','Documents'],['des','Dés']]};
+const MENU={gm:[['photos','Photothèque'],['videos','Vidéothèque'],['sons','Soundboard'],['playlist','Playlist'],['notes','Notes'],['msgs','Messagerie'],['docs','Documents'],['scenario','Scénario'],['des','Dés'],['joueurs','Joueurs']],player:[['notes','Notes'],['msgs','Messagerie'],['media','Médias'],['docs','Documents'],['des','Dés']]};
 const PAGES={
   photos:m=>pLibrary(m,'photo','image/*','Photothèque'),videos:m=>pLibrary(m,'video','video/*','Vidéothèque'),sons:pSounds,playlist:pPlaylist,notes:pNotes,msgs:pMessages,
-  docs:m=>pDocs(m,'doc','Documents'),scenario:m=>pDocs(m,'scenario','Scénario'),des:pDice,joueurs:pPlayers};
+  docs:m=>pDocs(m,'doc','Documents'),scenario:m=>pDocs(m,'scenario','Scénario'),des:pDice,joueurs:pPlayers,media:pMedia};
 let nav,shade,burger,main,title;
 function shell(){
   title=h('h1',{},'');burger=h('button',{id:'burger','aria-label':'Menu',onclick:()=>toggle(true)},'☰');
