@@ -99,13 +99,14 @@ export default async (req) => {
 
   // files
   const files = await get("files", []);
-  const canSee = (f) => f.ready && (gm || (f.kind === "doc" && (f.shared || []).includes(me.u)));
+  const SHAREABLE = ["doc", "photo", "video"];
+  const canSee = (f) => f.ready && (gm || (SHAREABLE.includes(f.kind) && (f.shared || []).includes(me.u)));
   if (route === "GET files") return J(files.filter(canSee));
   if (route === "POST files") {
     const l = needGM(); if (l) return l;
     const b = await req.json();
     const id = crypto.randomUUID();
-    files.push({ id, name: b.name, kind: b.kind, type: b.type, size: b.size, chunks: b.chunks, thumb: b.thumb || null, shared: [], ready: false, ts: Date.now() });
+    files.push({ id, name: b.name, kind: b.kind, type: b.type, size: b.size, chunks: b.chunks, thumb: b.thumb || null, folder: String(b.folder || ""), shared: [], ready: false, ts: Date.now() });
     await put("files", files);
     return J({ id });
   }
@@ -142,9 +143,49 @@ export default async (req) => {
   }
   if (route === "POST share") {
     const l = needGM(); if (l) return l;
-    const { id, shared } = await req.json();
-    const f = files.find((x) => x.id === id);
-    if (f && f.kind === "doc") { f.shared = shared.filter((k) => users[k]?.role === "player"); await put("files", files); }
+    const b = await req.json();
+    const isPlayer = (k) => users[k]?.role === "player";
+    if (b.ids) {
+      for (const f of files) {
+        if (!b.ids.includes(f.id) || !SHAREABLE.includes(f.kind)) continue;
+        const s = new Set(f.shared || []);
+        (b.add || []).filter(isPlayer).forEach((k) => s.add(k));
+        (b.remove || []).forEach((k) => s.delete(k));
+        f.shared = [...s];
+      }
+    } else {
+      const f = files.find((x) => x.id === b.id);
+      if (f && SHAREABLE.includes(f.kind)) f.shared = (b.shared || []).filter(isPlayer);
+    }
+    await put("files", files);
+    return J({ ok: true });
+  }
+  if (route === "POST move") {
+    const l = needGM(); if (l) return l;
+    const { ids, folder } = await req.json();
+    files.forEach((f) => { if (ids.includes(f.id)) f.folder = String(folder || ""); });
+    await put("files", files);
+    return J({ ok: true });
+  }
+  if (route === "GET folders") { const l = needGM(); if (l) return l; return J(await get("folders", {})); }
+  if (route === "POST folders") {
+    const l = needGM(); if (l) return l;
+    const { kind, name } = await req.json();
+    const n = String(name || "").trim().slice(0, 60);
+    if (!["photo", "video"].includes(kind) || !n) return E("Dossier invalide");
+    const fo = await get("folders", {});
+    fo[kind] = [...new Set([...(fo[kind] || []), n])];
+    await put("folders", fo);
+    return J({ ok: true });
+  }
+  if (route === "DELETE folders") {
+    const l = needGM(); if (l) return l;
+    const kind = q.get("kind"), name = q.get("name");
+    const fo = await get("folders", {});
+    fo[kind] = (fo[kind] || []).filter((x) => x !== name);
+    await put("folders", fo);
+    files.forEach((f) => { if (f.kind === kind && f.folder === name) f.folder = ""; });
+    await put("files", files);
     return J({ ok: true });
   }
 
@@ -190,4 +231,3 @@ export default async (req) => {
 
   return E("Route inconnue", 404);
 };
-
