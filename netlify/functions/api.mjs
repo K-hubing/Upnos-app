@@ -189,6 +189,19 @@ export default async (req) => {
     return J({ ok: true });
   }
 
+  // écran de projection + scènes (MJ)
+  if (route === "GET screen") { const l = needGM(); if (l) return l; return J(await get("screen", { v: 0, media: null })); }
+  if (route === "PUT screen") {
+    const l = needGM(); if (l) return l;
+    const patch = await req.json();
+    const cur = await get("screen", { v: 0, media: null });
+    const nxt = { ...cur, ...patch, v: (cur.v || 0) + 1 };
+    await put("screen", nxt);
+    return J(nxt);
+  }
+  if (route === "GET scenes") { const l = needGM(); if (l) return l; return J(await get("scenes", [])); }
+  if (route === "PUT scenes") { const l = needGM(); if (l) return l; await put("scenes", await req.json()); return J({ ok: true }); }
+
   // playlist
   if (route === "GET playlist") { const l = needGM(); if (l) return l; return J(await get("playlist", [])); }
   if (route === "PUT playlist") { const l = needGM(); if (l) return l; await put("playlist", await req.json()); return J({ ok: true }); }
